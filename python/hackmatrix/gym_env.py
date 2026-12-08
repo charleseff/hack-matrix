@@ -103,8 +103,24 @@ class HackEnv(gym.Env):
             )
         })
 
-        self._start_process()
+        # Defer process start until first reset() - enables multiprocessing
+        self._process_started = False
         self._reset_episode_stats()
+
+    # MARK: Pickle Support (for SubprocVecEnv)
+
+    def __getstate__(self):
+        """Return state for pickling, excluding unpicklable process/file handles."""
+        state = self.__dict__.copy()
+        # Remove unpicklable objects - they'll be recreated in the subprocess
+        state['process'] = None
+        state['stderr_log'] = None
+        state['_process_started'] = False
+        return state
+
+    def __setstate__(self, state):
+        """Restore state from pickle."""
+        self.__dict__.update(state)
 
     # MARK: Episode Stats Tracking
 
@@ -161,8 +177,10 @@ class HackEnv(gym.Env):
 
     def _send_command(self, command: Dict[str, Any]) -> Dict[str, Any]:
         """Send a command to the Swift process and get response."""
+        # Auto-start process if not running (handles subprocess restart after crash)
         if self.process is None or self.process.poll() is not None:
-            raise RuntimeError("Swift process not running")
+            self._start_process()
+            self._process_started = True
 
         # Send command
         json_str = json.dumps(command) + "\n"
@@ -198,6 +216,11 @@ class HackEnv(gym.Env):
         """Reset the environment."""
         super().reset(seed=seed)
         self._reset_episode_stats()
+
+        # Lazy initialization: start subprocess on first reset (enables multiprocessing)
+        if not self._process_started:
+            self._start_process()
+            self._process_started = True
 
         response = self._send_command({"action": "reset"})
         observation = self._observation_to_array(response["observation"])
